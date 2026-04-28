@@ -1,0 +1,565 @@
+你提醒得对，我需要把每个模块拆成Trae能一口吃下的小文件。下面是重构后的项目结构，每个文件职责单一、代码量可控。
+
+---
+
+## 项目目录结构（共28个文件）
+
+```
+project/
+├── README.md                          # 项目说明 + 数据文件依赖关系
+├── main.py                            # 训练入口（<50行）
+├── requirements.txt                   # 依赖：numpy gym stable-baselines3
+│
+├── data/                              # 16个JSON已就位，不动
+│
+├── environment/                       # 对战环境核心
+│   ├── __init__.py
+│   ├── loader.py                      # DataLoader: 加载全部JSON
+│   ├── stats_calc.py                  # calc_stats: 精灵面板计算
+│   ├── type_chart.py                  # calc_type_mult: 属性克制计算
+│   ├── weight_calc.py                 # calc_weight_bonus: 体重威力加成
+│   ├── damage.py                      # calc_damage: 伤害公式主函数
+│   │
+│   ├── pokemon.py                     # Pokemon类: 单只精灵战斗状态
+│   ├── team_state.py                  # TeamState类: 一方队伍状态管理
+│   ├── team_gen.py                    # TeamGenerator: 玩家/敌方队伍生成
+│   │
+│   ├── skill_parser.py                # SkillParser: 正则预解析全部技能
+│   ├── skill_executor.py             # SkillExecutor: 执行单个技能效果
+│   ├── skill_registry.py             # SkillRegistry: 技能查找+冷却检查
+│   │
+│   ├── mark_system.py                # MarkSystem: 印记施加/衰减/结算
+│   ├── weather_system.py             # WeatherSystem: 天气设置/效果/倒计时
+│   ├── mana_system.py                # ManaSystem: 魔力扣减/特殊判定
+│   ├── resonance.py                  # ResonanceSystem: 共鸣魔法执行
+│   ├── leader_evo.py                 # LeaderEvo: 首领化种族值/特性切换
+│   │
+│   ├── action_order.py               # resolve_order: 行动顺序判定
+│   ├── turn_executor.py              # TurnExecutor: 单回合执行
+│   ├── battle_engine.py              # BattleEngine: 对局状态机主控
+│   │
+│   ├── state_encoder.py              # StateEncoder: 状态→105维向量
+│   ├── reward.py                     # RewardCalculator: 奖励计算
+│   ├── gym_env.py                    # TFTGymEnv: Gym环境封装
+│
+├── training/
+│   ├── __init__.py
+│   ├── config.py                      # 训练超参数
+│   └── ppo_trainer.py                # PPOTrainer: PPO训练器封装
+│
+└── mcts/                              # 第三阶段才用
+    ├── __init__.py
+    └── mcts_search.py
+```
+
+---
+
+## 各文件职责与接口
+
+### 根目录
+
+**`requirements.txt`**
+```
+numpy>=1.24.0
+gym>=0.26.0
+stable-baselines3>=2.0.0
+```
+
+**`main.py`**（唯一入口，不超过50行）
+```python
+from environment.loader import DataLoader
+from environment.gym_env import TFTGymEnv
+from training.ppo_trainer import PPOTrainer
+
+def main():
+    DataLoader.load_all()
+    env = TFTGymEnv()
+    trainer = PPOTrainer(env)
+    trainer.train()
+
+if __name__ == "__main__":
+    main()
+```
+
+---
+
+### `environment/loader.py`
+
+单一职责：加载所有JSON文件到全局字典。
+
+```python
+class DataLoader:
+    DATA = {}
+
+    @classmethod
+    def load_all(cls):
+        """逐个文件加载，存入cls.DATA字典"""
+        pass
+
+    @classmethod
+    def get(cls, key: str):
+        """取数据：'pokemon' 'skills' 'weights' 'marks' 'weather' 等"""
+        return cls.DATA[key]
+```
+
+数据字典key名：
+- `pokemon` → jingling.json 列表
+- `skills` → jineng.json 列表
+- `weights` → spirit_weights.json 列表
+- `attr_chart` → attribute_chart.json 字典
+- `personality` → personality.json 字典
+- `iv` → iv_system.json 字典
+- `level` → level_bonus.json 字典
+- `leader` → leader_evolution.json 字典
+- `marks` → marks.json 字典
+- `weather` → weather.json 字典
+- `mana` → mana_system.json 字典
+- `resonance` → resonance_magic.json 字典
+- `refraction` → refraction.json 字典
+- `team_config` → team_config.json 字典
+- `battle_rules` → battle_rules.json 字典
+- `damage_formula` → damage_formula.json 字典
+
+---
+
+### 计算函数（4个独立文件）
+
+**`stats_calc.py`**
+```python
+def calc_stats(base_data: dict, personality: str, iv: dict) -> dict:
+    """输入精灵基础数据+性格+个体值，返回六维面板"""
+    pass
+```
+
+**`type_chart.py`**
+```python
+def calc_type_multiplier(skill_attr: str, defender_attrs: str) -> float:
+    """技能属性 vs 防御方属性，返回克制倍率"""
+    pass
+```
+
+**`weight_calc.py`**
+```python
+def calc_weight_bonus(skill_name: str, my_weight: float, enemy_weight: float) -> float:
+    """吨位压制/以重制重/砂糖弹球，返回威力加成倍率"""
+    pass
+```
+
+**`damage.py`**
+```python
+def calc_damage(attacker_stats: dict, defender_stats: dict, skill_info: dict,
+                is_first: bool, trait_bonus: float, weather_mult: float,
+                mark_mult: float) -> int:
+    """主伤害公式，返回最终伤害值(≥1)"""
+    pass
+```
+
+---
+
+### 精灵与队伍（3个文件）
+
+**`pokemon.py`**
+```python
+class Pokemon:
+    def __init__(self, name: str, base: dict, personality: str, iv: dict,
+                 skills: list[str], bloodline: str, is_leader: bool = False):
+        """初始化并计算面板，设置初始HP/能量等"""
+        self.name = name
+        self.base = base
+        self.stats = {}         # calc_stats结果
+        self.current_hp = 0     # 战斗中实时更新
+        self.max_hp = 0
+        self.energy = 10
+        self.skills = skills
+        self.bloodline = bloodline
+        self.is_leader = is_leader
+        # 印记相关
+        self.buff_mark = None
+        self.debuff_mark = None
+        self.status_marks = {}  # {"灼烧": 层数, "中毒": 层数, ...}
+        # 冷却与永久效果
+        self.cooldowns = {}     # {"技能名": 剩余回合}
+        self.permanent_power = {}  # {"技能名": 累加威力}
+        # 状态标记
+        self.is_charging = False
+        self.charge_skill = None
+        self.first_action = True
+        self.entry_count = 0    # 入场次数
+```
+
+**`team_state.py`**
+```python
+class TeamState:
+    def __init__(self, pokemons: list[Pokemon], starter_index: int = 0):
+        """管理一方6只精灵的状态"""
+        self.pokemons = pokemons          # 6只Pokemon
+        self.active_index = starter_index  # 当前场上精灵索引
+        self.mana = 4                      # 魔力
+        self.alive_indices = list(range(6)) # 存活精灵索引
+
+    def active(self) -> Pokemon:
+        """返回当前场上精灵"""
+        pass
+
+    def switch(self, index: int) -> bool:
+        """主动换宠"""
+        pass
+
+    def force_switch(self) -> bool:
+        """被动换宠（力竭后）"""
+        pass
+
+    def is_defeated(self) -> bool:
+        """魔力归零或无可上场精灵"""
+        pass
+```
+
+**`team_gen.py`**
+```python
+class TeamGenerator:
+    @staticmethod
+    def player_team() -> list[Pokemon]:
+        """固定白金独角兽 + 龙/地/草/机械/武各1只随机"""
+        pass
+
+    @staticmethod
+    def enemy_team() -> list[Pokemon]:
+        """从113只精灵池中完全随机6只"""
+        pass
+
+    @staticmethod
+    def _random_pokemon(attribute_filter: str = None, allow_bloodline: bool = True) -> Pokemon:
+        """随机生成一只精灵（按属性过滤、按规则配技能/性格/个体值）"""
+        pass
+
+    @staticmethod
+    def _random_skills(attributes: list[str]) -> list[str]:
+        """从技能池中筛选符合属性的技能，随机返回4个"""
+        pass
+
+    @staticmethod
+    def _random_personality() -> str:
+        """随机返回一个性格名"""
+        pass
+
+    @staticmethod
+    def _random_iv() -> dict:
+        """随机选3维，各赋10点"""
+        pass
+```
+
+---
+
+### 技能系统（3个文件）
+
+**`skill_parser.py`**
+```python
+class SkillParser:
+    @staticmethod
+    def parse_all(skills_data: list) -> dict:
+        """遍历技能列表，对每个技能的description用正则提取结构化数据，返回{技能名: 效果字典}"""
+        pass
+
+    @staticmethod
+    def parse_one(desc: str) -> dict:
+        """单个技能描述的正则解析"""
+        pass
+```
+
+**`skill_registry.py`**
+```python
+class SkillRegistry:
+    def __init__(self, parsed_skills: dict):
+        self.parsed = parsed_skills  # SkillParser的输出
+
+    def get(self, skill_name: str) -> dict:
+        """取技能数据"""
+        return self.parsed.get(skill_name, {})
+
+    def is_available(self, pokemon: Pokemon, skill_name: str) -> bool:
+        """检查能量和冷却是否允许使用"""
+        pass
+```
+
+**`skill_executor.py`**
+```python
+class SkillExecutor:
+    def __init__(self, registry: SkillRegistry):
+        self.registry = registry
+
+    def execute(self, skill_name: str, attacker_state, defender_state, battle_context: dict) -> list[dict]:
+        """执行技能所有效果：伤害/连击/吸血/印记/天气/打断/脱离等，返回事件日志"""
+        pass
+```
+
+---
+
+### 机制系统（5个文件）
+
+**`mark_system.py`**
+```python
+class MarkSystem:
+    @staticmethod
+    def apply_status(pokemon: Pokemon, mark_name: str, layers: int):
+        """施加基础状态印记（灼烧/中毒/寄生/冻结），含免疫检查"""
+        pass
+
+    @staticmethod
+    def apply_buff(pokemon: Pokemon, mark_name: str):
+        """施加增益印记，覆盖旧印记"""
+        pass
+
+    @staticmethod
+    def apply_debuff(pokemon: Pokemon, mark_name: str):
+        """施加减益印记，覆盖旧印记"""
+        pass
+
+    @staticmethod
+    def tick_status(pokemon: Pokemon, enemy: Pokemon = None) -> list[dict]:
+        """回合结束结算基础状态印记（扣血/衰减/寄生回血/冻结即死），返回日志"""
+        pass
+
+    @staticmethod
+    def tick_slot_marks(pokemon: Pokemon) -> dict:
+        """返回槽位印记带来的效果加成（威力/能耗/先手等）"""
+        pass
+```
+
+**`weather_system.py`**
+```python
+class WeatherSystem:
+    def __init__(self):
+        self.current = None     # 天气名称
+        self.remaining = 0      # 剩余回合
+
+    def set(self, weather_name: str, duration: int = 8):
+        """设置天气"""
+        pass
+
+    def tick(self):
+        """回合结束减倒计时"""
+        pass
+
+    def effects(self) -> dict:
+        """返回当前天气效果加成"""
+        pass
+
+    def apply_environment(self, attacker: Pokemon, defender: Pokemon):
+        """暴风雪附加冻结等效果"""
+        pass
+```
+
+**`mana_system.py`**
+```python
+class ManaSystem:
+    @staticmethod
+    def on_faint(team_state, fainted_pokemon: Pokemon, killed_by_enemy: bool):
+        """处理精灵力竭时的魔力扣减，含诈死/飓风/赎价/欲坠千金"""
+        pass
+```
+
+**`resonance.py`**
+```python
+class ResonanceSystem:
+    def __init__(self, magic_name: str):
+        self.name = magic_name
+        self.wish_used = 0      # 愿力强化已用次数
+        self.wish_cooldown = 0
+
+    def can_use(self) -> bool:
+        """检查冷却/剩余次数"""
+        pass
+
+    def use(self, target: Pokemon, battle_context: dict) -> list[dict]:
+        """执行共鸣魔法效果，返回日志"""
+        pass
+```
+
+**`leader_evo.py`**
+```python
+class LeaderEvo:
+    @staticmethod
+    def evolve(pokemon: Pokemon) -> Pokemon:
+        """根据leader_evolution.json数据，切换种族值和特性，返回进化后的Pokemon"""
+        pass
+```
+
+---
+
+### 对战引擎（3个文件）
+
+**`action_order.py`**
+```python
+def resolve_order(player_action: dict, enemy_action: dict, player_speed: float, enemy_speed: float) -> str:
+    """
+    判定本回合行动顺序。
+    返回: "player_first" | "enemy_first"
+    
+    规则：
+    1. 任一方主动换宠 → 该方先手
+    2. 一方防御被另一方攻击/状态应对 → 被应对方先手
+    3. 速度高者先手
+    4. 速度相同随机
+    """
+    pass
+```
+
+**`turn_executor.py`**
+```python
+class TurnExecutor:
+    def __init__(self, skill_executor, mark_system, weather_system, mana_system):
+        self.skill_executor = skill_executor
+        self.mark_system = mark_system
+        self.weather_system = weather_system
+        self.mana_system = mana_system
+
+    def execute_turn(self, player_state, enemy_state, player_action: dict, enemy_action: dict) -> list[dict]:
+        """执行一回合的完整流程，返回事件日志列表"""
+        pass
+
+    def _end_of_turn(self, player_state, enemy_state):
+        """回合结束处理：印记结算、天气倒计时、冷却更新"""
+        pass
+```
+
+**`battle_engine.py`**
+```python
+class BattleEngine:
+    def __init__(self, player_team: list[Pokemon], enemy_team: list[Pokemon]):
+        self.player = TeamState(player_team)
+        self.enemy = TeamState(enemy_team)
+        self.weather = WeatherSystem()
+        self.skill_registry = SkillRegistry(DataLoader.get("skills"))
+        self.skill_executor = SkillExecutor(self.skill_registry)
+        self.turn_executor = TurnExecutor(...)
+        self.turn = 0
+        self.max_turns = 300
+
+    def step(self, player_action: int, enemy_action: int) -> tuple:
+        """
+        执行一回合。
+        返回: (state_vector, reward, done)
+        """
+        pass
+
+    def get_valid_actions(self, side: str) -> list[int]:
+        """返回合法动作索引列表"""
+        pass
+
+    def get_state(self) -> np.ndarray:
+        """调用StateEncoder，返回105维向量"""
+        pass
+```
+
+---
+
+### 环境封装（3个文件）
+
+**`state_encoder.py`**
+```python
+class StateEncoder:
+    VECTOR_DIM = 105
+
+    @staticmethod
+    def encode(player_state, enemy_state, weather, turn) -> np.ndarray:
+        """输入双方状态+天气+回合，返回标准化的105维float32向量"""
+        pass
+```
+
+**`reward.py`**
+```python
+class RewardCalculator:
+    @staticmethod
+    def calculate(events: list[dict], player_state, enemy_state, done: bool, winner: str) -> float:
+        """根据本回合事件+终局判定，返回奖励值"""
+        pass
+```
+
+**`gym_env.py`**
+```python
+class TFTGymEnv(gym.Env):
+    def __init__(self):
+        self.observation_space = spaces.Box(low=0, high=1, shape=(105,), dtype=np.float32)
+        self.action_space = spaces.Discrete(12)
+        self.engine = None
+
+    def reset(self, seed=None, options=None) -> tuple:
+        self.engine = BattleEngine(
+            TeamGenerator.player_team(),
+            TeamGenerator.enemy_team()
+        )
+        return self.engine.get_state(), {}
+
+    def step(self, action: int) -> tuple:
+        enemy_action = random.choice(self.engine.get_valid_actions("enemy"))
+        state, reward, done = self.engine.step(action, enemy_action)
+        return state, reward, done, False, {}
+```
+
+---
+
+### 训练模块（2个文件）
+
+**`config.py`**
+```python
+TOTAL_TIMESTEPS = 5_000_000
+SAVE_INTERVAL = 500_000
+EVAL_EPISODES = 100
+SEED = 42
+N_ENVS = 4
+LEARNING_RATE = 3e-4
+N_STEPS = 2048
+BATCH_SIZE = 64
+NET_ARCH = [256, 256, 256]
+```
+
+**`ppo_trainer.py`**
+```python
+class PPOTrainer:
+    def __init__(self, env):
+        self.model = PPO("MlpPolicy", env, ...config...)
+
+    def train(self):
+        self.model.learn(total_timesteps=TOTAL_TIMESTEPS)
+
+    def save(self, path: str):
+        self.model.save(path)
+```
+
+---
+
+## 开发顺序（让Trae按此顺序生成）
+
+| 顺序 | 文件 | 依赖 |
+| :--- | :--- | :--- |
+| 1 | `requirements.txt` | 无 |
+| 2 | `environment/loader.py` | JSON文件路径 |
+| 3 | `environment/stats_calc.py` | loader |
+| 4 | `environment/type_chart.py` | loader |
+| 5 | `environment/weight_calc.py` | loader |
+| 6 | `environment/damage.py` | stats_calc, type_chart, weight_calc |
+| 7 | `environment/pokemon.py` | stats_calc |
+| 8 | `environment/team_state.py` | pokemon |
+| 9 | `environment/team_gen.py` | pokemon, team_state |
+| 10 | `environment/skill_parser.py` | loader |
+| 11 | `environment/skill_registry.py` | skill_parser |
+| 12 | `environment/mark_system.py` | pokemon |
+| 13 | `environment/weather_system.py` | pokemon |
+| 14 | `environment/mana_system.py` | team_state |
+| 15 | `environment/resonance.py` | pokemon |
+| 16 | `environment/leader_evo.py` | pokemon, loader |
+| 17 | `environment/skill_executor.py` | skill_registry, mark_system, damage |
+| 18 | `environment/action_order.py` | pokemon |
+| 19 | `environment/turn_executor.py` | skill_executor, mark_system, weather_system, mana_system, action_order |
+| 20 | `environment/state_encoder.py` | 无 |
+| 21 | `environment/reward.py` | 无 |
+| 22 | `environment/battle_engine.py` | team_state, turn_executor, state_encoder, reward, weather_system |
+| 23 | `environment/gym_env.py` | battle_engine, team_gen |
+| 24 | `training/config.py` | 无 |
+| 25 | `training/ppo_trainer.py` | config |
+| 26 | `main.py` | loader, gym_env, ppo_trainer |
+| 27 | `mcts/mcts_search.py`（第三阶段实现） | battle_engine |
+
+---
+
+共28个文件，每个文件都定位为一个单一职责的模块，Trae可逐文件生成。
